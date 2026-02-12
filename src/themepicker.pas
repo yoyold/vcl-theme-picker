@@ -145,7 +145,19 @@ begin
   FAllThemeNames.BeginUpdate;
   try
     for LName in TStyleManager.StyleNames do
-      FAllThemeNames.Add(LName);
+    begin
+      try
+        // Accessing a style name can trigger a lazy load that throws
+        // if the .vsf path from the .dproj is invalid
+        if TStyleManager.IsValidStyle(LName) then
+          FAllThemeNames.Add(LName)
+        else
+          FAllThemeNames.Add(LName); // still list it, user can re-load from folder
+      except
+        // Style is registered but broken — list it anyway
+        FAllThemeNames.Add(LName);
+      end;
+    end;
   finally
     FAllThemeNames.EndUpdate;
   end;
@@ -168,15 +180,21 @@ begin
         LName := TPath.GetFileNameWithoutExtension(LSearchRec.Name);
         LFilePath := LFolder + LSearchRec.Name;
 
-        // Try to register the style if not already known
-        if not TStyleManager.IsValidStyle(LName) then
-        begin
-          try
+        // Try to register the style if not already known.
+        // Note: IsValidStyle / TrySetStyle can throw EFOpenError if a style
+        // was pre-registered in the .dproj with a path that no longer exists.
+        // We catch everything and fall back to loading from the selected folder.
+        try
+          if not TStyleManager.IsValidStyle(LName) then
             TStyleManager.LoadFromFile(LFilePath);
-          except
-            on E: Exception do
-            begin
-              // Skip corrupt or incompatible .vsf files silently
+        except
+          on E: Exception do
+          begin
+            // Style might be registered but with a broken path — try re-loading
+            try
+              TStyleManager.LoadFromFile(LFilePath);
+            except
+              // Truly broken file, skip it
               Continue;
             end;
           end;
