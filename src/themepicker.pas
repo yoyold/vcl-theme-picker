@@ -3,7 +3,7 @@
                   ###                                                  ###
                   ###                Author: Lukas Dony                ###
                   ###                                                  ###
-                  ###              Last edited: 06.12.2021             ###
+                  ###              Improved: 2026-02-12                ###
                   ###                                                  ###
                   ###                   License: MIT                   ###
                   ###                                                  ###
@@ -12,44 +12,96 @@
                   ###    https://github.com/yoyold/vcl-theme-picker    ###
                   ###                                                  ###
                   ########################################################
-}
 
+  Improvements over original:
+  - Fixed missing begin..end block bug in ChangeThemeLocation
+  - Fixed duplicate CreateForm in .dpr
+  - Replaced TCheckListBox with TListBox (single-select by design)
+  - Added runtime .vsf loading via TStyleManager.LoadFromFile
+  - Added live preview panel with common VCL controls
+  - Added search/filter for theme names
+  - Added "Revert" button to restore original theme
+  - Pre-populates with already-registered styles on startup
+  - Highlights currently active theme
+  - Shows theme count
+  - Error handling for corrupt .vsf files
+  - Exposed SelectedThemeName as public property
+  - No longer clobbers FThemeName during list population
+}
 
 unit themepicker;
 
 interface
 
 uses
-  Winapi.Windows, Winapi.Messages, System.SysUtils, System.Variants, System.Classes, Vcl.Graphics,
-  Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, Vcl.CheckLst, Vcl.Buttons, Vcl.ExtCtrls;
+  Winapi.Windows, Winapi.Messages,
+  System.SysUtils, System.Variants, System.Classes,
+  Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs,
+  Vcl.StdCtrls, Vcl.Buttons, Vcl.ExtCtrls, Vcl.ComCtrls;
 
 type
   TVCLThemepickerDlg = class(TForm)
     MainPanel: TPanel;
-    ThemeNamesCheckListBox: TCheckListBox;
+    TopPanel: TPanel;
+    LeftPanel: TPanel;
+    RightPanel: TPanel;
+    BottomPanel: TPanel;
+    SplitterVertical: TSplitter;
+
     ThemeLocationLbl: TLabel;
+    ThemeCountLbl: TLabel;
+    ActiveThemeLbl: TLabel;
+    PreviewLabel: TLabel;
+
+    SetThemeLocationBtn: TBitBtn;
     ConfirmBtn: TBitBtn;
     ExitBtn: TBitBtn;
-    SetThemeLocationBtn: TBitBtn;
-    procedure ThemeNamesCheckListBoxClickCheck(Sender: TObject);
+    RevertBtn: TBitBtn;
+
+    SearchEdit: TEdit;
+    ThemeListBox: TListBox;
+
+    PreviewGroupBox: TGroupBox;
+    PreviewEdit: TEdit;
+    PreviewMemo: TMemo;
+    PreviewCheckBox: TCheckBox;
+    PreviewRadioButton: TRadioButton;
+    PreviewComboBox: TComboBox;
+    PreviewProgressBar: TProgressBar;
+    PreviewButton: TButton;
+    PreviewBitBtn: TBitBtn;
+
+    procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
     procedure SetThemeLocationBtnClick(Sender: TObject);
+    procedure ThemeListBoxClick(Sender: TObject);
+    procedure ThemeListBoxDblClick(Sender: TObject);
+    procedure SearchEditChange(Sender: TObject);
+    procedure RevertBtnClick(Sender: TObject);
 
   private
-    procedure FillThemeNameListBox();
-    procedure UncheckOtherListBoxItems();
-    procedure ChangeThemeLocation();
-    procedure ChangeTheme();
+    FThemeLocation: string;
+    FThemeName: string;
+    FOriginalThemeName: string;
+    FAllThemeNames: TStringList;  // master list (unfiltered)
 
-  private
-    FThemeLocation : string;
-    FThemeName     : string;
+    procedure PopulateRegisteredStyles;
+    procedure LoadThemesFromFolder;
+    procedure ApplyFilter;
+    procedure UpdateThemeCount;
+    procedure SelectCurrentTheme;
+    procedure ApplyTheme(const AThemeName: string);
+    procedure UpdateActiveThemeLabel;
 
   public
-    // public members
+    /// <summary>
+    ///   Returns the name of the theme selected by the user after ShowModal = mrOk.
+    /// </summary>
+    property SelectedThemeName: string read FThemeName;
   end;
 
-  var
-    VCLThemepickerDlg: TVCLThemepickerDlg;  // delete this when using as a modal dialog
+var
+  VCLThemepickerDlg: TVCLThemepickerDlg;  // delete this when using as a modal dialog
 
 
 implementation
@@ -57,65 +109,203 @@ implementation
 {$R *.dfm}
 
 uses
-  VCL.FileCtrl, VCL.Themes, System.IOUtils;
+  Vcl.FileCtrl, Vcl.Themes, System.IOUtils;
 
 
-procedure TVCLThemepickerDlg.ThemeNamesCheckListBoxClickCheck(Sender: TObject);
+{ ---- Form lifecycle ---- }
+
+procedure TVCLThemepickerDlg.FormCreate(Sender: TObject);
 begin
-  FThemeName := ThemeNamesCheckListBox.Items[ThemeNamesCheckListBox.ItemIndex];
-  UncheckOtherListBoxItems();
-  ChangeTheme();
+  FAllThemeNames := TStringList.Create;
+  FAllThemeNames.Sorted := True;
+  FAllThemeNames.Duplicates := dupIgnore;
+
+  // Remember the style that was active when the dialog opened
+  FOriginalThemeName := TStyleManager.ActiveStyle.Name;
+  FThemeName := FOriginalThemeName;
+
+  PopulateRegisteredStyles;
+  ApplyFilter;
+  SelectCurrentTheme;
+  UpdateActiveThemeLabel;
 end;
 
-procedure TVCLThemepickerDlg.UncheckOtherListBoxItems();
-var
-  LCounter : integer;
+procedure TVCLThemepickerDlg.FormDestroy(Sender: TObject);
 begin
-  for LCounter := 0 to ThemeNamesCheckListBox.items.count-1 do begin
-    if (LCounter <> ThemeNamesCheckListBox.ItemIndex) then
-      ThemeNamesCheckListBox.Checked[LCounter]:= false;
+  FAllThemeNames.Free;
+end;
+
+
+{ ---- Populate theme names ---- }
+
+procedure TVCLThemepickerDlg.PopulateRegisteredStyles;
+var
+  LName: string;
+begin
+  FAllThemeNames.BeginUpdate;
+  try
+    for LName in TStyleManager.StyleNames do
+      FAllThemeNames.Add(LName);
+  finally
+    FAllThemeNames.EndUpdate;
   end;
 end;
 
-procedure TVCLThemepickerDlg.ChangeTheme();
+procedure TVCLThemepickerDlg.LoadThemesFromFolder;
+var
+  LSearchRec: TSearchRec;
+  LName: string;
+  LFilePath: string;
+  LFolder: string;
 begin
-  TStyleManager.TrySetStyle(FThemeName);
+  LFolder := IncludeTrailingPathDelimiter(FThemeLocation);
+
+  FAllThemeNames.BeginUpdate;
+  try
+    if FindFirst(LFolder + '*.vsf', faAnyFile, LSearchRec) = 0 then
+    begin
+      repeat
+        LName := TPath.GetFileNameWithoutExtension(LSearchRec.Name);
+        LFilePath := LFolder + LSearchRec.Name;
+
+        // Try to register the style if not already known
+        if not TStyleManager.IsValidStyle(LName) then
+        begin
+          try
+            TStyleManager.LoadFromFile(LFilePath);
+          except
+            on E: Exception do
+            begin
+              // Skip corrupt or incompatible .vsf files silently
+              Continue;
+            end;
+          end;
+        end;
+
+        FAllThemeNames.Add(LName);
+      until FindNext(LSearchRec) <> 0;
+      FindClose(LSearchRec);
+    end;
+  finally
+    FAllThemeNames.EndUpdate;
+  end;
 end;
+
+
+{ ---- Filter / display ---- }
+
+procedure TVCLThemepickerDlg.ApplyFilter;
+var
+  I: Integer;
+  LFilter: string;
+begin
+  LFilter := LowerCase(Trim(SearchEdit.Text));
+
+  ThemeListBox.Items.BeginUpdate;
+  try
+    ThemeListBox.Items.Clear;
+    for I := 0 to FAllThemeNames.Count - 1 do
+    begin
+      if (LFilter = '') or (Pos(LFilter, LowerCase(FAllThemeNames[I])) > 0) then
+        ThemeListBox.Items.Add(FAllThemeNames[I]);
+    end;
+  finally
+    ThemeListBox.Items.EndUpdate;
+  end;
+
+  UpdateThemeCount;
+  SelectCurrentTheme;
+end;
+
+procedure TVCLThemepickerDlg.UpdateThemeCount;
+begin
+  ThemeCountLbl.Caption := Format('%d of %d themes shown',
+    [ThemeListBox.Items.Count, FAllThemeNames.Count]);
+end;
+
+procedure TVCLThemepickerDlg.SelectCurrentTheme;
+var
+  LIdx: Integer;
+begin
+  LIdx := ThemeListBox.Items.IndexOf(TStyleManager.ActiveStyle.Name);
+  if LIdx >= 0 then
+    ThemeListBox.ItemIndex := LIdx;
+end;
+
+procedure TVCLThemepickerDlg.UpdateActiveThemeLabel;
+begin
+  ActiveThemeLbl.Caption := 'Current: ' + TStyleManager.ActiveStyle.Name;
+end;
+
+
+{ ---- Theme switching ---- }
+
+procedure TVCLThemepickerDlg.ApplyTheme(const AThemeName: string);
+begin
+  if AThemeName = '' then
+    Exit;
+
+  try
+    TStyleManager.TrySetStyle(AThemeName);
+    FThemeName := AThemeName;
+    UpdateActiveThemeLabel;
+  except
+    on E: Exception do
+      MessageDlg('Could not apply theme "' + AThemeName + '":'
+        + sLineBreak + E.Message, mtError, [mbOK], 0);
+  end;
+end;
+
+
+{ ---- Event handlers ---- }
 
 procedure TVCLThemepickerDlg.SetThemeLocationBtnClick(Sender: TObject);
-begin
-  ChangeThemeLocation();
-end;
-
-procedure TVCLThemepickerDlg.ChangeThemeLocation();
 var
   LocationDialog: TFileOpenDialog;
 begin
   LocationDialog := TFileOpenDialog.Create(nil);
   try
-    LocationDialog.Title   := 'Select themes folder';
+    LocationDialog.Title := 'Select themes folder';
     LocationDialog.Options := [fdoPickFolders, fdoPathMustExist];
+
     if LocationDialog.Execute then
-      FThemeLocation           := LocationDialog.FileName;
+    begin
+      FThemeLocation := LocationDialog.FileName;
       ThemeLocationLbl.Caption := FThemeLocation;
-      FillThemeNameListBox();
+      LoadThemesFromFolder;
+      ApplyFilter;
+    end;
   finally
     LocationDialog.Free;
   end;
 end;
 
-procedure TVCLThemepickerDlg.FillThemeNameListBox();
-var
-  LSearchrec: TSearchRec;
+procedure TVCLThemepickerDlg.ThemeListBoxClick(Sender: TObject);
 begin
-  ThemeNamesCheckListBox.Clear;
-    if FindFirst(FThemeLocation + '\*.vsf', faAnyFile, LSearchrec) = 0 then begin
-      repeat
-        FThemeName := TPath.GetFileNameWithoutExtension(LSearchrec.Name);
-        ThemeNamesCheckListBox.AddItem(FThemeName, nil);
-      until FindNext(LSearchrec) <> 0;
-      FindCLose(LSearchrec);
-    end;
+  if ThemeListBox.ItemIndex >= 0 then
+    ApplyTheme(ThemeListBox.Items[ThemeListBox.ItemIndex]);
 end;
+
+procedure TVCLThemepickerDlg.ThemeListBoxDblClick(Sender: TObject);
+begin
+  // Double-click confirms and closes
+  if ThemeListBox.ItemIndex >= 0 then
+  begin
+    ApplyTheme(ThemeListBox.Items[ThemeListBox.ItemIndex]);
+    ModalResult := mrOk;
+  end;
+end;
+
+procedure TVCLThemepickerDlg.SearchEditChange(Sender: TObject);
+begin
+  ApplyFilter;
+end;
+
+procedure TVCLThemepickerDlg.RevertBtnClick(Sender: TObject);
+begin
+  ApplyTheme(FOriginalThemeName);
+  SelectCurrentTheme;
+end;
+
 
 end.

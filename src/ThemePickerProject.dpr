@@ -13,6 +13,5 @@ begin
   Application.MainFormOnTaskbar := True;
   TStyleManager.TrySetStyle('Windows10');
   Application.CreateForm(TVCLThemepickerDlg, VCLThemepickerDlg);
-  Application.CreateForm(TVCLThemepickerDlg, VCLThemepickerDlg);
   Application.Run;
 end.
